@@ -78,28 +78,31 @@ async function connect() {
   log("Opened. Try a color.", "ok");
 }
 
-async function apply(r,g,b) {
+async function send(cls, id, args, tx, label) {
+  const rep = razerReport(cls, id, args, tx);
+  try { await hid.sendFeatureReport(0x00, rep); log(`✓ ${label}`, "ok"); return true; }
+  catch (e) { log(`✗ ${label}: ${e.message || e}`, "err"); return false; }
+}
+
+async function apply(r, g, b) {
   if (!hid || !hid.opened) { log("Not connected.", "err"); return; }
-  // We don't know this model's exact command, so try the common "set static" variants.
-  // args: [VARSTORE=0x01, LED_ID, R, G, B]
-  const attempts = [
-    { cls:0x0F, id:0x01, led:0x00, tx:0x1F, name:"matrix static led0 tx1F" },
-    { cls:0x0F, id:0x01, led:0x05, tx:0x1F, name:"matrix static led5 tx1F" },
-    { cls:0x03, id:0x01, led:0x00, tx:0xFF, name:"classic static led0 txFF" },
-    { cls:0x03, id:0x01, led:0x05, tx:0xFF, name:"classic static led5 txFF" },
-    { cls:0x03, id:0x0A, led:0x00, tx:0x3F, name:"effect static led0 tx3F" },
-  ];
-  for (const a of attempts) {
-    const rep = razerReport(a.cls, a.id, [0x01, a.led, r, g, b], a.tx);
-    try {
-      await hid.sendFeatureReport(0x00, rep);
-      log(`sent: ${a.name} ✓`, "ok");
-    } catch (e) {
-      log(`sent: ${a.name} — ${e.message||e}`, "err");
+  // No published protocol for this model, so sweep the documented Razer command shapes
+  // (classic static, matrix static, and modern custom-frame + apply) across the known
+  // transaction IDs and the usual single-zone LED ids.
+  const TX = [0x1F, 0x3F, 0xFF];
+  for (const tx of TX) {
+    const t = hex(tx);
+    for (const led of [0x00, 0x04, 0x05]) {         // backlight / logo / scroll-style ids
+      await send(0x03, 0x01, [0x01, led, r, g, b], tx, `classic static 03/01 led${hex(led)} tx${t}`); await sleep(70);
+      await send(0x0F, 0x01, [0x01, led, r, g, b], tx, `matrix static 0F/01 led${hex(led)} tx${t}`); await sleep(70);
     }
-    await sleep(120);
+    await send(0x0F, 0x02, [0x01, 0x00, r, g, b], tx, `ext static 0F/02 tx${t}`); await sleep(70);
+    // Modern path: write one custom-frame pixel, then apply the custom effect.
+    await send(0x0F, 0x0C, [0x00, 0x00, 0x00, r, g, b], tx, `custom-frame 0F/0C tx${t}`); await sleep(50);
+    await send(0x0F, 0x02, [0x01], tx, `apply-custom 0F/02 tx${t}`); await sleep(70);
+    await send(0x03, 0x0A, [0x01, 0x00, 0x06, r, g, b], tx, `effect static 03/0A tx${t}`); await sleep(70);
   }
-  log("All variants sent. Did the light change? If not, Razer's protocol for this model isn't reachable.", "ok");
+  log("All variants sent. If the light didn't change, send Darian the full log (esp. the collection lines).", "ok");
 }
 
 document.getElementById('connect').onclick = () => connect().catch(e=>log(String(e.message||e),"err"));
