@@ -64,9 +64,9 @@
   <div class="card"><div id="log">Ready.</div></div>
 
 <script>
-const VID = 0x3537, IFACE = 0, EP_OUT = 2;
+const VID = 0x3537;
 const CMD_HEARTBEAT = 0x02, CMD_WRITE = 0x3C;
-let device = null, seq = 0;
+let device = null, seq = 0, epOut = 2;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const logEl = document.getElementById('log');
 function log(s, cls) { const t = new Date().toLocaleTimeString(); logEl.innerHTML += `\n<span class="${cls||''}">${t}  ${s}</span>`; logEl.scrollTop = logEl.scrollHeight; }
@@ -89,7 +89,7 @@ async function sendRaw(cmd, payload) {
   const pkt = new Uint8Array(64);
   pkt[0] = 0x0F; pkt[1] = 0x00; pkt[2] = nextSeq(); pkt[3] = cmd;
   pkt.set(payload, 4);
-  await device.transferOut(EP_OUT, pkt);
+  await device.transferOut(epOut, pkt);
 }
 async function heartbeat() { await sendRaw(CMD_HEARTBEAT, [0xF2, 0x00]); }
 async function wp0(sid, data) { await sendRaw(CMD_WRITE, [0x03,0x20,0x00,sid,data.length, ...data]); await heartbeat(); await sleep(50); }
@@ -112,11 +112,23 @@ async function ensureConnected() {
   if (!('usb' in navigator)) throw new Error("This browser has no WebUSB. Use Chrome on a computer or Chromebook (not iPhone/Xbox).");
   device = await navigator.usb.requestDevice({ filters: [{ vendorId: VID }] });
   await device.open();
-  if (device.configuration === null) await device.selectConfiguration(1);
-  await device.claimInterface(IFACE);
+  if (!device.configuration) await device.selectConfiguration(1);
+  // WebUSB can only claim a vendor-specific (0xFF) interface, never HID/protected ones.
+  let ifaceNum = null, alt = null;
+  for (const itf of device.configuration.interfaces) {
+    for (const a of itf.alternates) {
+      if (a.interfaceClass === 0xFF) { ifaceNum = itf.interfaceNumber; alt = a; break; }
+    }
+    if (ifaceNum !== null) break;
+  }
+  if (ifaceNum === null)
+    throw new Error("No config interface found — the pad is in HID/GIP mode. On the controller, hold Menu + Share together until it re-enumerates, then reconnect.");
+  await device.claimInterface(ifaceNum);
+  const out = alt.endpoints.find(e => e.direction === 'out');
+  epOut = out ? out.endpointNumber : 2;
   document.getElementById('controls').style.display = 'block';
   document.getElementById('status').textContent = "Connected: " + (device.productName || "G7 Pro");
-  log("Connected " + (device.productName || "(G7 Pro)"), "ok");
+  log(`Connected ${device.productName || "(G7 Pro)"} (interface ${ifaceNum}, endpoint ${epOut})`, "ok");
 }
 
 let busy = false;
