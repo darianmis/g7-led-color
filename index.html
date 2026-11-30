@@ -110,9 +110,18 @@ async function writeHomeLighting(r, g, b, brightness) {
 async function ensureConnected() {
   if (device && device.opened) return;
   if (!('usb' in navigator)) throw new Error("This browser has no WebUSB. Use Chrome on a computer or Chromebook (not iPhone/Xbox).");
-  device = await navigator.usb.requestDevice({ filters: [{ vendorId: VID }] });
+  device = await navigator.usb.requestDevice({ filters: [{}] }); // show ALL usb devices so we can ID any controller
   await device.open();
   if (!device.configuration) await device.selectConfiguration(1);
+  // Print exactly what this controller is, so we can support it.
+  const vid = device.vendorId.toString(16).padStart(4, '0');
+  const pid = device.productId.toString(16).padStart(4, '0');
+  log(`Device ${vid}:${pid}  "${device.productName || '?'}"  by "${device.manufacturerName || '?'}"`, "ok");
+  const classes = [];
+  for (const itf of device.configuration.interfaces)
+    for (const a of itf.alternates)
+      classes.push(`if${itf.interfaceNumber}=0x${a.interfaceClass.toString(16).padStart(2, '0')}`);
+  log("Interfaces: " + classes.join(", "));
   // WebUSB can only claim a vendor-specific (0xFF) interface, never HID/protected ones.
   let ifaceNum = null, alt = null;
   for (const itf of device.configuration.interfaces) {
@@ -122,7 +131,7 @@ async function ensureConnected() {
     if (ifaceNum !== null) break;
   }
   if (ifaceNum === null)
-    throw new Error("No config interface found — the pad is in HID/GIP mode. On the controller, hold Menu + Share together until it re-enumerates, then reconnect.");
+    throw new Error(`No claimable (vendor 0xFF) interface on ${vid}:${pid} — only the interfaces listed above. Send Darian that ID and list.`);
   await device.claimInterface(ifaceNum);
   const out = alt.endpoints.find(e => e.direction === 'out');
   epOut = out ? out.endpointNumber : 2;
