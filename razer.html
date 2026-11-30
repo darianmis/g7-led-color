@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Razer Chroma Color (experimental)</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; font-family:-apple-system,system-ui,"Segoe UI",Roboto,sans-serif;
+    background:radial-gradient(1200px 600px at 50% -10%,#101b10,#0a0a0f 60%); color:#ececf1;
+    display:flex; flex-direction:column; align-items:center; padding:28px 18px 60px; }
+  h1 { font-size:22px; margin:6px 0 2px; }
+  .sub { color:#a9a9bd; font-size:13px; margin-bottom:20px; text-align:center; max-width:440px; }
+  .card { width:100%; max-width:440px; background:#15151f; border:1px solid #2a2a3a; border-radius:18px; padding:18px; margin-bottom:16px; }
+  button { font:inherit; font-weight:600; border:none; border-radius:12px; padding:13px 16px; color:#fff; cursor:pointer; width:100%; }
+  .primary { background:#16a34a; } .primary:active { background:#15803d; }
+  .row { display:flex; align-items:center; gap:12px; margin-top:10px; }
+  input[type=color] { width:54px; height:40px; border:none; border-radius:10px; background:none; cursor:pointer; }
+  #log { font:12px/1.5 ui-monospace,Menlo,monospace; color:#8f8fa6; white-space:pre-wrap; max-height:220px; overflow:auto; }
+  .ok{color:#4ade80;} .err{color:#f87171;}
+  .hint { font-size:12px; color:#8f8fa6; margin-top:10px; }
+  a { color:#4ade80; }
+</style>
+</head>
+<body>
+  <h1>🐍 Razer Chroma Color <span style="font-size:13px;color:#a9a9bd">(experimental)</span></h1>
+  <div class="sub">Best-effort attempt to set a Razer controller's lighting from Chrome. Razer's protocol for newer controllers isn't public, so this may not work — if it doesn't, we scrap it. (For the GameSir G7, use <a href="./">the main page</a>.)</div>
+
+  <div class="card">
+    <button id="connect" class="primary">Connect Razer device</button>
+    <div class="hint" id="status">Plug the Razer controller in via USB, tap Connect, pick it from the list.</div>
+  </div>
+
+  <div class="card" id="controls" style="display:none">
+    <div class="row">
+      <input type="color" id="picker" value="#00ff66">
+      <button class="primary" id="apply" style="flex:1">Apply color</button>
+    </div>
+    <div class="hint">If the light doesn't change, send Darian the whole log below.</div>
+  </div>
+
+  <div class="card"><div id="log">Ready.</div></div>
+
+<script>
+const RAZER_VID = 0x1532;
+let hid = null;
+const logEl = document.getElementById('log');
+const log = (s,c) => { logEl.innerHTML += `\n<span class="${c||''}">${new Date().toLocaleTimeString()}  ${s}</span>`; logEl.scrollTop = logEl.scrollHeight; try{console.log("[razer] "+s);}catch(e){} };
+const sleep = ms => new Promise(r=>setTimeout(r,ms));
+const hex = n => n.toString(16).padStart(2,'0');
+
+// Standard Razer 90-byte report (openrazer layout). CRC = XOR of bytes [2..87].
+function razerReport(cmdClass, cmdId, args, txId) {
+  const r = new Uint8Array(90);
+  r[1] = txId;            // transaction id (device-specific)
+  r[5] = args.length;     // data size
+  r[6] = cmdClass;
+  r[7] = cmdId;
+  args.forEach((b,i) => r[8+i] = b & 0xFF);
+  let crc = 0; for (let i=2;i<88;i++) crc ^= r[i];
+  r[88] = crc;
+  return r;
+}
+
+async function connect() {
+  if (!('hid' in navigator)) { log("This browser has no WebHID. Use Chrome on a computer/Chromebook.", "err"); return; }
+  const devs = await navigator.hid.requestDevice({ filters: [{ vendorId: RAZER_VID }] });
+  if (!devs.length) { log("No device picked.", "err"); return; }
+  hid = devs[0];
+  log(`Picked ${hex(hid.vendorId>>8)}${hex(hid.vendorId&0xff)}:${hex(hid.productId>>8)}${hex(hid.productId&0xff)} "${hid.productName||'?'}"`, "ok");
+  // List collections / usages so we know what we're dealing with.
+  for (const c of hid.collections)
+    log(`collection usagePage=0x${(c.usagePage||0).toString(16)} usage=0x${(c.usage||0).toString(16)} featureReports=${(c.featureReports||[]).length}`);
+  if (!hid.opened) await hid.open();
+  document.getElementById('controls').style.display = 'block';
+  document.getElementById('status').textContent = "Connected: " + (hid.productName || "Razer device");
+  log("Opened. Try a color.", "ok");
+}
+
+async function apply(r,g,b) {
+  if (!hid || !hid.opened) { log("Not connected.", "err"); return; }
+  // We don't know this model's exact command, so try the common "set static" variants.
+  // args: [VARSTORE=0x01, LED_ID, R, G, B]
+  const attempts = [
+    { cls:0x0F, id:0x01, led:0x00, tx:0x1F, name:"matrix static led0 tx1F" },
+    { cls:0x0F, id:0x01, led:0x05, tx:0x1F, name:"matrix static led5 tx1F" },
+    { cls:0x03, id:0x01, led:0x00, tx:0xFF, name:"classic static led0 txFF" },
+    { cls:0x03, id:0x01, led:0x05, tx:0xFF, name:"classic static led5 txFF" },
+    { cls:0x03, id:0x0A, led:0x00, tx:0x3F, name:"effect static led0 tx3F" },
+  ];
+  for (const a of attempts) {
+    const rep = razerReport(a.cls, a.id, [0x01, a.led, r, g, b], a.tx);
+    try {
+      await hid.sendFeatureReport(0x00, rep);
+      log(`sent: ${a.name} ✓`, "ok");
+    } catch (e) {
+      log(`sent: ${a.name} — ${e.message||e}`, "err");
+    }
+    await sleep(120);
+  }
+  log("All variants sent. Did the light change? If not, Razer's protocol for this model isn't reachable.", "ok");
+}
+
+document.getElementById('connect').onclick = () => connect().catch(e=>log(String(e.message||e),"err"));
+document.getElementById('apply').onclick = () => { const h=document.getElementById('picker').value; apply(parseInt(h.slice(1,3),16),parseInt(h.slice(3,5),16),parseInt(h.slice(5,7),16)); };
+if (!('hid' in navigator)) log("WebHID not available — open in Chrome on a computer or Chromebook.", "err");
+</script>
+</body>
+</html>
